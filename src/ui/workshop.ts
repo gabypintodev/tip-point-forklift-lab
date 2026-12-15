@@ -241,7 +241,7 @@ export function workshop(app: App, level: Level): () => void {
     const order: (keyof Design)[] = ['chassis', 'wheels', 'motor', 'deck', 'mast', 'forks']
     const next = order.findIndex((key) => key === 'deck' ? !design.deck.includes('battery') : !design[key])
     if (next >= 0 && socket.kind !== 'deck') openGroup(next)
-    app.sound.thud()
+    app.sound.snap()
     refresh()
   }
 
@@ -310,7 +310,10 @@ export function workshop(app: App, level: Level): () => void {
   })
 
   app.root.querySelectorAll<HTMLButtonElement>('.chip[data-group]').forEach((chip) => {
-    chip.onclick = () => openGroup(Number(chip.dataset.group))
+    chip.onclick = () => {
+      app.sound.tick()
+      openGroup(Number(chip.dataset.group))
+    }
   })
   openGroup(0)
 

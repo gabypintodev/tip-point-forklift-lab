@@ -69,6 +69,7 @@ export function pack(app: App, level: Level, design: Design): () => void {
 
   function autoPlace(kind: ItemKind): void {
     if (!place(kind, bestAutoColumn(placed, kind))) {
+      app.sound.buzz()
       snackbar('The stack is too tall. Take something off first.')
     }
     refresh()
@@ -89,11 +90,16 @@ export function pack(app: App, level: Level, design: Design): () => void {
       const { kind, from } = session.payload
       if (!cancelled) {
         if (!session.moved) {
-          if (from >= 0) placed.splice(from, 1)
-          else return autoPlace(kind)
+          if (from >= 0) {
+            placed.splice(from, 1)
+            app.sound.tick()
+          } else return autoPlace(kind)
         } else {
           const column = columnAt(kind, session.x, session.y)
-          if (column !== null && !place(kind, column)) snackbar('The stack is too tall there.')
+          if (column !== null && !place(kind, column)) {
+            app.sound.buzz()
+            snackbar('The stack is too tall there.')
+          }
         }
       }
       refresh()
