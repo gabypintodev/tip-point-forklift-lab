@@ -80,3 +80,18 @@ export function fitCanvas(canvas: HTMLCanvasElement): { width: number; height: n
   canvas.getContext('2d')!.setTransform(dpr, 0, 0, dpr, 0, 0)
   return { width, height }
 }
+
+/** Wire a mute icon button to toggle audio state and persist the preference. */
+export function bindMuteButton(
+  button: HTMLElement,
+  sound: { setMuted: (muted: boolean) => void },
+  save: { muted: boolean },
+  persist: () => void,
+): void {
+  button.onclick = () => {
+    save.muted = !save.muted
+    sound.setMuted(save.muted)
+    persist()
+    button.innerHTML = icon(save.muted ? 'volumeOff' : 'volumeOn')
+  }
+}

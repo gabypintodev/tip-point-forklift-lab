@@ -3,7 +3,7 @@ import type { Placed } from '../sim/cargo.ts'
 import { LEVELS, type Level } from '../sim/levels.ts'
 import type { Design } from '../sim/parts.ts'
 import { drive } from './drive.ts'
-import { hideSnackbar, icon, iconButton, installRipples, stars, type IconName } from './md.ts'
+import { bindMuteButton, hideSnackbar, icon, iconButton, installRipples, stars, type IconName } from './md.ts'
 import { pack } from './pack.ts'
 import { loadSave, writeSave, type Save } from './store.ts'
 import { workshop } from './workshop.ts'
@@ -99,11 +99,6 @@ function home(app: App): null {
     }
   })
   const mute = app.root.querySelector<HTMLButtonElement>('[data-a="mute"]')!
-  mute.onclick = () => {
-    app.save.muted = !app.save.muted
-    app.sound.setMuted(app.save.muted)
-    app.persist()
-    mute.innerHTML = icon(app.save.muted ? 'volumeOff' : 'volumeOn')
-  }
+  bindMuteButton(mute, app.sound, app.save, app.persist)
   return null
 }

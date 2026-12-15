@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { cargoMass, type Placed } from '../src/sim/cargo.ts'
+import { EcsWorld } from '../src/ecs/world.ts'
+import { bestAutoColumn, canPlaceItem, cargoMass, isTopItem, isWobbly, waitingCargo, type Placed } from '../src/sim/cargo.ts'
 import { MAST_FACE, designCost, totalMass, truckMasses, type Design } from '../src/sim/parts.ts'
 import { createSim } from '../src/sim/sim.ts'
 import { build, deliver, driveTo, forks, level, pack, report, slide, until, wait } from './pilot.ts'
@@ -72,4 +73,42 @@ test('the sliding weight moves the balance while driving', () => {
 test('a weak motor on smooth tyres cannot climb the wet ramp', () => {
   const sim = deliver(build({}), 'rainy-ramp', solutions['rainy-ramp'].packed)
   assert.equal(sim.won, false)
+})
+
+test('EcsWorld creates, queries, and destroys entities cleanly', () => {
+  const world = new EcsWorld()
+  const pos = world.createStore<{ x: number }>('pos')
+  const vel = world.createStore<{ vx: number }>('vel')
+  const e1 = world.createEntity()
+  const e2 = world.createEntity()
+  pos.set(e1, { x: 10 })
+  vel.set(e1, { vx: 2 })
+  pos.set(e2, { x: 20 })
+
+  const matches = [...world.query2(pos, vel)]
+  assert.equal(matches.length, 1)
+  assert.equal(matches[0][0], e1)
+  assert.equal(matches[0][1].x, 10)
+  assert.equal(matches[0][2].vx, 2)
+
+  world.destroyEntity(e1)
+  assert.equal(pos.has(e1), false)
+  assert.equal(vel.has(e1), false)
+  assert.equal(pos.has(e2), true)
+})
+
+test('cargo packing helpers detect top items, overhang wobble, and remaining items', () => {
+  const stacked = pack([['parts', 0], ['box', 0]])
+  assert.equal(isTopItem(stacked, 0), false)
+  assert.equal(isTopItem(stacked, 1), true)
+  assert.equal(isWobbly(stacked, stacked[1]), false)
+
+  const overhanging: Placed[] = [
+    { kind: 'box', column: 0, row: 0 },
+    { kind: 'plank', column: 0, row: 1 },
+  ]
+  assert.equal(isWobbly(overhanging, overhanging[1]), true)
+  assert.deepEqual(waitingCargo(['box', 'box', 'iron'], [{ kind: 'box', column: 0, row: 0 }]), ['box', 'iron'])
+  assert.equal(canPlaceItem(stacked, 'box', 2), 0)
+  assert.equal(bestAutoColumn([], 'parts'), 1)
 })

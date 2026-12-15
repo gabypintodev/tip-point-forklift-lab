@@ -73,7 +73,7 @@ export const emptyDesign = (): Design => ({ chassis: null, wheels: null, motor: 
 /** Truck geometry, measured from the front axle: +x is forward, +y is up. */
 export const WHEEL_RADIUS = 0.3
 export const MAST_FACE = 0.4
-export const FORK_THICKNESS = 0.07
+export const FORK_THICKNESS = 0.08
 export const BODY_FRONT = 0.24
 export const REAR_OVERHANG = 0.45
 export const DRIVER_MASS = 80
@@ -133,6 +133,17 @@ export function centreOfMass(masses: Mass[]): Mass {
     x: masses.reduce((s, p) => s + p.m * p.x, 0) / m,
     y: masses.reduce((s, p) => s + p.m * p.y, 0) / m,
   }
+}
+
+/**
+ * Total mass, centre of mass, and specific rotational inertia about that centre
+ * for a composite rigid body. Reuses `centreOfMass` to avoid duplicating the weighted sum.
+ */
+export function momentOfInertia(masses: Mass[]): { m: number; cx: number; cy: number; about: number } {
+  const { m, x: cx, y: cy } = centreOfMass(masses)
+  if (m === 0) return { m: 0, cx: 0, cy: 0, about: 0 }
+  const about = masses.reduce((s, p) => s + p.m * ((p.x - cx) ** 2 + (p.y - cy) ** 2), 0) / m
+  return { m, cx, cy, about }
 }
 
 export function missingParts(design: Design): string[] {

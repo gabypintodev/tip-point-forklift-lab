@@ -1,15 +1,35 @@
 /** All art is drawn with canvas primitives, in metres with +y up. */
 import {
-  CHASSIS, DECK, FORKS, MAST_FACE, MASTS, BODY_FRONT, REAR_OVERHANG, WHEEL_RADIUS, DRIVER_X,
+  CHASSIS, DECK, FORKS, FORK_THICKNESS, MAST_FACE, MASTS, BODY_FRONT, REAR_OVERHANG, WHEEL_RADIUS, DRIVER_X,
   SLIDERS, deckSlotX, sliderX, type ChassisId, type Design,
 } from '../sim/parts.ts'
 import { CELL, DECK_HEIGHT, ITEMS, PALLET_WIDTH, POCKET, type ItemKind } from '../sim/cargo.ts'
-import { FORK_THICKNESS } from '../sim/sim.ts'
 
 type Ctx = CanvasRenderingContext2D
 export const INK = '#1d2b3a'
 
 export interface View { ox: number; oy: number; s: number }
+
+/** Convert browser client coordinates into world-space metres using `view`. */
+export function screenToWorld(canvas: HTMLCanvasElement, view: View, clientX: number, clientY: number): { x: number; y: number } {
+  const rect = canvas.getBoundingClientRect()
+  return { x: (clientX - rect.left - view.ox) / view.s, y: (view.oy - (clientY - rect.top)) / view.s }
+}
+
+/** True when browser client coordinates fall inside `canvas`'s bounding box. */
+export function isInsideCanvas(canvas: HTMLCanvasElement, clientX: number, clientY: number): boolean {
+  const rect = canvas.getBoundingClientRect()
+  return clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom
+}
+
+/** Create an offscreen-sized thumbnail canvas and invoke `draw` with its 2D context. */
+export function createThumbnailCanvas(width: number, height: number, draw: (ctx: Ctx) => void): HTMLCanvasElement {
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  draw(canvas.getContext('2d')!)
+  return canvas
+}
 
 /** Run drawing code in a metre coordinate system whose origin is at world (x, y). */
 export function inWorld(ctx: Ctx, view: View, x: number, y: number, draw: () => void): void {
@@ -42,6 +62,23 @@ export function disc(ctx: Ctx, x: number, y: number, r: number, fill: string, st
     ctx.strokeStyle = stroke
     ctx.stroke()
   }
+}
+
+/** Draw a filled triangle (used for pivot and axle markers). */
+export function triangle(ctx: Ctx, x0: number, y0: number, x1: number, y1: number, x2: number, y2: number, fill: string): void {
+  ctx.beginPath()
+  ctx.moveTo(x0, y0)
+  ctx.lineTo(x1, y1)
+  ctx.lineTo(x2, y2)
+  ctx.closePath()
+  ctx.fillStyle = fill
+  ctx.fill()
+}
+
+/** Draw a two-tone bullseye dot (used to mark centre of gravity). */
+export function targetDot(ctx: Ctx, x: number, y: number, outerRadius: number, innerRadius: number): void {
+  disc(ctx, x, y, outerRadius, '#fff', '#d6246e')
+  disc(ctx, x, y, innerRadius, '#d6246e', null)
 }
 
 export function label(ctx: Ctx, text: string, x: number, y: number, size: number, color = INK): void {

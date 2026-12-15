@@ -1,9 +1,16 @@
-/** The world as the player sees it in drive mode. */
-import { PLANK_THICKNESS, BUMP_HEIGHT, groundAt, plankGeometry, type Sim } from '../sim/sim.ts'
+/**
+ * The world as the player sees it in drive mode.
+ * Strictly presentation-only: physics queries live in `src/sim/queries.ts`.
+ */
+import type { Body } from 'planck'
 import { POCKET } from '../sim/cargo.ts'
 import { MAST_FACE, WHEEL_RADIUS } from '../sim/parts.ts'
-import type { Body } from 'planck'
-import { box, carriageGroup, cargoItem, chassisGroup, disc, inWorld, label, mastGroup, palletFrame, wheel, type View } from './draw.ts'
+import { PLANK_THICKNESS, centreOfGravity, groundAt, plankGeometry } from '../sim/queries.ts'
+import { BUMP_HEIGHT, type Sim } from '../sim/sim.ts'
+import {
+  box, carriageGroup, cargoItem, chassisGroup, disc, inWorld, label, mastGroup, palletFrame,
+  targetDot, triangle, wheel, type View,
+} from './draw.ts'
 
 type Ctx = CanvasRenderingContext2D
 
@@ -63,12 +70,7 @@ function scenery(ctx: Ctx, view: View, sim: Sim, time: number): void {
 
     if (level.seesaw) {
       const { pivot } = plankGeometry(level.seesaw)
-      ctx.beginPath()
-      ctx.moveTo(level.seesaw.x, pivot - PLANK_THICKNESS / 2)
-      ctx.lineTo(level.seesaw.x - 0.22, 0)
-      ctx.lineTo(level.seesaw.x + 0.22, 0)
-      ctx.fillStyle = '#ff8a3d'
-      ctx.fill()
+      triangle(ctx, level.seesaw.x, pivot - PLANK_THICKNESS / 2, level.seesaw.x - 0.22, 0, level.seesaw.x + 0.22, 0, '#ff8a3d')
     }
 
     const { goal } = level
@@ -97,6 +99,7 @@ function scenery(ctx: Ctx, view: View, sim: Sim, time: number): void {
   })
 }
 
+/** Render the entire drive-mode scene: scenery, ECS entities, fork alignment cue, and optional X-ray overlay. */
 export function drawScene(ctx: Ctx, view: View, sim: Sim, time: number, xray: boolean): void {
   scenery(ctx, view, sim, time)
   const { design } = sim
@@ -112,11 +115,13 @@ export function drawScene(ctx: Ctx, view: View, sim: Sim, time: number, xray: bo
   inBody(ctx, view, sim.mast, () => mastGroup(ctx, design))
   inBody(ctx, view, sim.chassis, () => chassisGroup(ctx, design, sim.slide, time))
   inBody(ctx, view, sim.carriage, () => carriageGroup(ctx, design))
-  for (const body of [sim.front, sim.rear]) {
-    inBody(ctx, view, body, () => wheel(ctx, 0, 0, 0, design.wheels === 'grippy'))
+  for (const [, , bodyComp] of sim.ecs.query2(sim.comps.wheel, sim.comps.body)) {
+    inBody(ctx, view, bodyComp.body, () => wheel(ctx, 0, 0, 0, design.wheels === 'grippy'))
   }
   inBody(ctx, view, sim.pallet, () => palletFrame(ctx))
-  for (const item of sim.cargo) inBody(ctx, view, item.body, () => cargoItem(ctx, item.kind))
+  for (const [, cargo] of sim.comps.cargo.entries()) {
+    inBody(ctx, view, cargo.body, () => cargoItem(ctx, cargo.kind))
+  }
 
   // While the forks approach the pallet, show whether they will slide into the pocket.
   const pallet = sim.pallet.getPosition()
@@ -140,12 +145,7 @@ export function drawScene(ctx: Ctx, view: View, sim: Sim, time: number, xray: bo
     inWorld(ctx, view, 0, 0, () => {
       box(ctx, base, floor - 0.1, front - base, 0.07, '#19b86b', 0.02)
       for (const x of [base, front]) {
-        ctx.beginPath()
-        ctx.moveTo(x, floor - 0.02)
-        ctx.lineTo(x - 0.11, floor - 0.22)
-        ctx.lineTo(x + 0.11, floor - 0.22)
-        ctx.fillStyle = '#ff8a3d'
-        ctx.fill()
+        triangle(ctx, x, floor - 0.02, x - 0.11, floor - 0.22, x + 0.11, floor - 0.22, '#ff8a3d')
       }
       ctx.setLineDash([0.08, 0.06])
       ctx.lineWidth = 0.03
@@ -155,28 +155,9 @@ export function drawScene(ctx: Ctx, view: View, sim: Sim, time: number, xray: bo
       ctx.lineTo(centre.x, floor - 0.06)
       ctx.stroke()
       ctx.setLineDash([])
-      disc(ctx, centre.x, centre.y, 0.13, '#fff', '#d6246e')
-      disc(ctx, centre.x, centre.y, 0.065, '#d6246e', null)
+      targetDot(ctx, centre.x, centre.y, 0.13, 0.065)
       box(ctx, centre.x - 0.72, centre.y + 0.19, 1.44, 0.24, '#ffffffee', 0.1, null)
       label(ctx, 'centre of gravity', centre.x, centre.y + 0.31, 0.15, '#a3124f')
     })
   }
-}
-
-/** Combined centre of gravity of the truck and whatever it is holding up. */
-export function centreOfGravity(sim: Sim): { x: number; y: number; carrying: boolean } {
-  const bodies = [sim.chassis, sim.mast, sim.carriage, sim.front, sim.rear]
-  const p = sim.pallet.getPosition()
-  const fork = sim.carriage.getPosition()
-  const carrying = p.y > groundAt(sim.level, p.x) + 0.04 && Math.abs(p.y + POCKET - fork.y) < 0.25 && p.x < fork.x + 1.4
-    && !sim.level.blocks.some((b) => Math.abs(p.y - b.y1) < 0.03 && p.x >= b.x0 - 0.1)
-  if (carrying) bodies.push(sim.pallet, ...sim.cargo.filter((c) => !c.spilled).map((c) => c.body))
-  let m = 0, x = 0, y = 0
-  for (const body of bodies) {
-    const centre = body.getWorldCenter()
-    m += body.getMass()
-    x += body.getMass() * centre.x
-    y += body.getMass() * centre.y
-  }
-  return { x: x / m, y: y / m, carrying }
 }

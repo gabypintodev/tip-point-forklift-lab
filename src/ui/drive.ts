@@ -1,13 +1,18 @@
-import { backdrop, disc, inWorld, type View } from '../render/draw.ts'
-import { centreOfGravity, drawScene } from '../render/scene.ts'
+/**
+ * Drive mode screen: runs the fixed-timestep ECS simulation loop, maps keyboard/touch
+ * inputs, updates the balance HUD, triggers sound/particles, and shows the Engineer's report.
+ */
+import { backdrop, type View } from '../render/draw.ts'
+import { ParticleSystem } from '../render/particles.ts'
+import { drawScene } from '../render/scene.ts'
 import type { Placed } from '../sim/cargo.ts'
 import { LEVELS, type Level } from '../sim/levels.ts'
+import { clamp } from '../sim/math.ts'
 import { designCost, type Design } from '../sim/parts.ts'
-import { STEP, createSim, groundAt, step, type Input, type Sim, type SimEvent } from '../sim/sim.ts'
+import { balanceShare, groundAt } from '../sim/queries.ts'
+import { STEP, createSim, step, type Input, type Sim, type SimEvent } from '../sim/sim.ts'
 import type { App } from './app.ts'
-import { fitCanvas, hideSnackbar, icon, iconButton, snackbar, stars, type IconName } from './md.ts'
-
-interface Particle { x: number; y: number; vx: number; vy: number; life: number; color: string; size: number; g: number }
+import { bindMuteButton, fitCanvas, hideSnackbar, icon, iconButton, snackbar, stars, type IconName } from './md.ts'
 
 const MESSAGES: Partial<Record<SimEvent, string>> = {
   wheelie: 'A wheel left the ground! Shift your balance.',
@@ -17,7 +22,7 @@ const MESSAGES: Partial<Record<SimEvent, string>> = {
 
 export function drive(app: App, level: Level, design: Design, packed: Placed[]): () => void {
   let sim: Sim = createSim(design, level, packed)
-  let particles: Particle[] = []
+  const particles = new ParticleSystem()
   let ended = 0
   let shown = false
   let turtle = false
@@ -69,7 +74,8 @@ export function drive(app: App, level: Level, design: Design, packed: Placed[]):
   const ctx = canvas.getContext('2d')!
   const dialog = $<HTMLDialogElement>('dialog')
   const range = app.root.querySelector<HTMLInputElement>('.md-slider')
-  // The slider reads left (back) to right (front), the reverse of the sim's 0 = front.
+
+  // UI slider reads left (back, 0%) to right (front, 100%), the inverse of sim.slide (0 = front).
   const showSlide = () => {
     if (!range) return
     range.value = String(Math.round((1 - slideTarget) * 100))
@@ -83,7 +89,7 @@ export function drive(app: App, level: Level, design: Design, packed: Placed[]):
 
   function restart(): void {
     sim = createSim(design, level, packed)
-    particles = []
+    particles.clear()
     ended = 0
     shown = false
     cameraX = level.start
@@ -103,13 +109,8 @@ export function drive(app: App, level: Level, design: Design, packed: Placed[]):
     if (event === 'success') {
       app.sound.success()
       ended = performance.now()
-      const colors = ['#ffc531', '#ff5a4f', '#34d382', '#57b7ff', '#b79bff']
       const at = sim.pallet.getPosition()
-      for (let i = 0; i < 140; i++) {
-        const a = Math.random() * Math.PI
-        const v = 1 + Math.random() * 3.5
-        particles.push({ x: at.x + 0.6, y: at.y + 1.2, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 0.8 + Math.random(), color: colors[i % 5], size: 0.025 + Math.random() * 0.045, g: -4 })
-      }
+      particles.spawnSuccessBurst(at.x + 0.6, at.y + 1.2)
     }
   }
 
@@ -160,7 +161,7 @@ export function drive(app: App, level: Level, design: Design, packed: Placed[]):
   const toggleXray = () => toggle('xray', xray = !xray)
   const keydown = (e: KeyboardEvent) => {
     if (e.ctrlKey || e.metaKey || e.altKey || shown) return
-    // Arrow keys belong to the drive controls, even while the slider has focus.
+    // Arrow keys belong to the drive controls even when the slider has focus.
     const action = KEYS[e.code]
     if (action) {
       e.preventDefault()
@@ -189,24 +190,14 @@ export function drive(app: App, level: Level, design: Design, packed: Placed[]):
   $('[data-a="restart"]').onclick = restart
   $('[data-a="turtle"]').onclick = toggleTurtle
   $('[data-a="xray"]').onclick = toggleXray
-  $('[data-a="mute"]').onclick = () => {
-    app.save.muted = !app.save.muted
-    app.sound.setMuted(app.save.muted)
-    app.persist()
-    $('[data-a="mute"]').innerHTML = icon(app.save.muted ? 'volumeOff' : 'volumeOn')
-  }
+  bindMuteButton($('[data-a="mute"]'), app.sound, app.save, app.persist)
   dialog.addEventListener('cancel', (e) => e.preventDefault())
 
-  /** Where the centre of gravity sits between the axles: the heart of the balancing game. */
-  function balance(): void {
-    const centre = centreOfGravity(sim)
-    const rear = sim.rear.getPosition().x
-    const front = sim.front.getPosition().x
-    const share = (centre.x - rear) / (front - rear)
-    const marker = $<HTMLElement>('.balance i')
-    marker.style.left = `${Math.max(0, Math.min(1, share)) * 100}%`
-    const state = share > 0.86 ? 'front-heavy!' : share < 0.3 ? 'back-heavy' : 'steady'
-    $('.balance b').textContent = `${Math.round(Math.max(0, Math.min(1, share)) * 100)}% on front · ${state}`
+  /** Update the axle balance meter from the combined truck + cargo centre of gravity. */
+  function updateBalanceHud(): void {
+    const { share, clamped, state } = balanceShare(sim)
+    $<HTMLElement>('.balance i').style.left = `${clamped * 100}%`
+    $('.balance b').textContent = `${Math.round(clamped * 100)}% on front · ${state}`
     $('.balance').classList.toggle('danger', share > 0.86)
   }
 
@@ -214,17 +205,22 @@ export function drive(app: App, level: Level, design: Design, packed: Placed[]):
     const elapsed = Math.min(0.05, (now - last) / 1000)
     last = now
     backlog += elapsed
+
     const axis = (plus: string, minus: string) => Number(held.has(plus)) - Number(held.has(minus))
     const nudge = axis('weightBack', 'weightFront')
     if (nudge && design.slider) {
-      slideTarget = Math.max(0, Math.min(1, slideTarget + nudge * elapsed * 0.7))
+      slideTarget = clamp(slideTarget + nudge * elapsed * 0.7, 0, 1)
       showSlide()
     }
+
     let lifted = false
     while (backlog >= STEP) {
       const input: Input = shown ? { drive: 0, lift: 0, tilt: 0, slide: 0 } : {
-        drive: axis('right', 'left'), lift: axis('up', 'down'), tilt: axis('tiltBack', 'tiltForward'),
-        slide: Math.abs(slideTarget - sim.slide) > 0.006 ? slideTarget - sim.slide : 0, slow: turtle,
+        drive: axis('right', 'left'),
+        lift: axis('up', 'down'),
+        tilt: axis('tiltBack', 'tiltForward'),
+        slide: Math.abs(slideTarget - sim.slide) > 0.006 ? slideTarget - sim.slide : 0,
+        slow: turtle,
       }
       lifted ||= input.lift !== 0
       step(sim, input)
@@ -234,16 +230,10 @@ export function drive(app: App, level: Level, design: Design, packed: Placed[]):
     if (lifted) app.sound.startHydraulic()
     else app.sound.stopHydraulic()
 
-    for (const p of particles) {
-      p.x += p.vx * elapsed
-      p.y += p.vy * elapsed
-      p.vy += p.g * elapsed
-      p.life -= elapsed
-    }
-    particles = particles.filter((p) => p.life > 0)
+    particles.update(elapsed)
     const truckX = sim.chassis.getPosition().x
     if (sim.spinning && Math.random() < 0.6) {
-      particles.push({ x: truckX, y: groundAt(level, truckX) + 0.05, vx: -1 - Math.random(), vy: Math.random(), life: 0.4, color: '#e9f5fb', size: 0.05, g: -4 })
+      particles.spawnWheelDust(truckX, groundAt(level, truckX) + 0.05)
     }
     if (ended && !shown && now - ended > 1600) result()
 
@@ -252,14 +242,14 @@ export function drive(app: App, level: Level, design: Design, packed: Placed[]):
     // Small screens zoom in and let the camera follow the truck.
     const s = Math.max(30, Math.min((floor - 90) / 3.7, Math.max(width / level.width, 62)))
     const half = width / s / 2
-    const focus = level.width <= half * 2 ? level.width / 2 : Math.min(level.width - half + 0.5, Math.max(half - 0.5, truckX + 0.7))
+    const focus = level.width <= half * 2 ? level.width / 2 : clamp(truckX + 0.7, half - 0.5, level.width - half + 0.5)
     cameraX += (focus - cameraX) * Math.min(1, elapsed * 4)
     const view: View = { s, ox: width / 2 - cameraX * s, oy: floor }
 
     backdrop(ctx, width, height, view, now / 1000)
     drawScene(ctx, view, sim, now / 1000, xray)
-    inWorld(ctx, view, 0, 0, () => { for (const p of particles) disc(ctx, p.x, p.y, p.size, p.color, null) })
-    balance()
+    particles.draw(ctx, view)
+    updateBalanceHud()
     frame = requestAnimationFrame(tick)
   }
   frame = requestAnimationFrame(tick)

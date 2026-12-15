@@ -1,12 +1,21 @@
-import { box, chassisBody, deckPart, inWorld, label, sliderWeight, truck, wheel, type View } from '../render/draw.ts'
+/**
+ * Truck workshop screen: drag or tap parts onto sockets, preview the static
+ * lever-arm balance against the mission cargo, and launch the next step.
+ */
+import {
+  box, chassisBody, createThumbnailCanvas, deckPart, inWorld, isInsideCanvas, label,
+  screenToWorld, sliderWeight, triangle, truck, wheel, type View,
+} from '../render/draw.ts'
 import { PALLET_WIDTH, cargoMass } from '../sim/cargo.ts'
 import type { Level } from '../sim/levels.ts'
+import { clamp } from '../sim/math.ts'
 import {
   CHASSIS, MAST_FACE, MASTS, MOTORS, PARTS, WHEELS, WHEEL_RADIUS,
   deckSlotX, designCost, emptyDesign, missingParts, sliderX, totalMass, truckMasses,
   type Design, type PartId, type SlotKind,
 } from '../sim/parts.ts'
 import type { App } from './app.ts'
+import { createDragController } from './drag.ts'
 import { fitCanvas, icon as iconSvg, iconButton } from './md.ts'
 import { steps } from './steps.ts'
 import { copyDesign } from './store.ts'
@@ -23,6 +32,7 @@ const GROUPS: [string, PartId[]][] = [
 
 interface Socket { kind: SlotKind; index: number; x: number; y: number; w: number; h: number }
 
+/** Compute world-space drop/grab sockets for the current chassis. */
 function sockets(design: Design): Socket[] {
   if (!design.chassis) return [{ kind: 'chassis', index: 0, x: -0.8, y: 0.5, w: 2.6, h: 1 }]
   const base = CHASSIS[design.chassis].wheelbase
@@ -49,46 +59,50 @@ function setPart(design: Design, socket: Socket, id: PartId | null): void {
     design.chassis = id as Design['chassis']
     const slots = design.chassis ? CHASSIS[design.chassis].deckSlots : 0
     const kept = design.deck.filter(Boolean)
-    // Keep parts where they were when they still fit, otherwise shuffle them into free spots.
+    // Keep parts where they were when they still fit, otherwise compact them into free spots.
     const next = Array.from({ length: slots }, (_, i) => design.deck[i] ?? null)
     if (next.filter(Boolean).length < kept.length) kept.slice(0, slots).forEach((part, i) => { next[i] = part })
     design.deck = next
-  } else Object.assign(design, { [socket.kind]: id })
+  } else {
+    Object.assign(design, { [socket.kind]: id })
+  }
 }
 
+/** Render a miniature part preview for the parts tray and drag ghost. */
 function thumbnail(id: PartId): HTMLCanvasElement {
-  const canvas = document.createElement('canvas')
-  canvas.width = 112
-  canvas.height = 80
-  const ctx = canvas.getContext('2d')!
-  const part = PARTS[id]
-  const at = (s: number, x: number, y: number, draw: () => void) => inWorld(ctx, { ox: 56, oy: 40, s }, -x, -y, draw)
-  if (part.slot === 'chassis') {
-    const base = CHASSIS[id as keyof typeof CHASSIS].wheelbase
-    at(36, -base / 2 - 0.1, 0.45, () => chassisBody(ctx, id as keyof typeof CHASSIS))
-  } else if (part.slot === 'wheels') at(110, 0, 0, () => wheel(ctx, 0, 0, 0, id === 'grippy'))
-  else if (part.slot === 'deck') at(100, 0, 1.04, () => deckPart(ctx, id as 'battery' | 'weight', 0))
-  else if (part.slot === 'motor') at(100, 0, 0.42, () => {
-    box(ctx, -0.36, 0.2, 0.72, 0.44, '#24384d', 0.1)
-    box(ctx, -0.24, 0.27, 0.48, 0.3, id === 'turbo' ? '#ff6b57' : '#57b7ff', 0.1)
-    label(ctx, id === 'turbo' ? '⚡⚡' : '⚡', 0, 0.42, 0.18, '#fff')
+  return createThumbnailCanvas(112, 80, (ctx) => {
+    const part = PARTS[id]
+    const at = (s: number, x: number, y: number, draw: () => void) => inWorld(ctx, { ox: 56, oy: 40, s }, -x, -y, draw)
+    if (part.slot === 'chassis') {
+      const base = CHASSIS[id as keyof typeof CHASSIS].wheelbase
+      at(36, -base / 2 - 0.1, 0.45, () => chassisBody(ctx, id as keyof typeof CHASSIS))
+    } else if (part.slot === 'wheels') {
+      at(110, 0, 0, () => wheel(ctx, 0, 0, 0, id === 'grippy'))
+    } else if (part.slot === 'deck') {
+      at(100, 0, 1.04, () => deckPart(ctx, id as 'battery' | 'weight', 0))
+    } else if (part.slot === 'motor') {
+      at(100, 0, 0.42, () => {
+        box(ctx, -0.36, 0.2, 0.72, 0.44, '#24384d', 0.1)
+        box(ctx, -0.24, 0.27, 0.48, 0.3, id === 'turbo' ? '#ff6b57' : '#57b7ff', 0.1)
+        label(ctx, id === 'turbo' ? '⚡⚡' : '⚡', 0, 0.42, 0.18, '#fff')
+      })
+    } else if (part.slot === 'slider') {
+      at(100, sliderX('standard', 0.5), 0.66, () => sliderWeight(ctx, 'standard', id as 'slider-light', 0.5))
+    } else if (part.slot === 'mast') {
+      const h = id === 'tall' ? 1.5 : 0.85
+      at(48, 0, h / 2, () => {
+        box(ctx, -0.22, 0, 0.14, h, '#46596e')
+        box(ctx, 0.08, 0, 0.14, h, '#46596e')
+        for (let y = 0.15; y < h; y += 0.32) box(ctx, -0.08, y, 0.16, 0.08, '#aebccc', 0.02)
+      })
+    } else {
+      const len = id === 'longfork' ? 1.4 : 0.8
+      at(62, len / 2, 0.25, () => {
+        box(ctx, 0, 0, 0.13, 0.55, '#2f4256')
+        box(ctx, 0.05, 0, len - 0.05, 0.1, '#c3d0de', 0.03)
+      })
+    }
   })
-  else if (part.slot === 'slider') at(100, sliderX('standard', 0.5), 0.66, () => sliderWeight(ctx, 'standard', id as 'slider-light', 0.5))
-  else if (part.slot === 'mast') {
-    const h = id === 'tall' ? 1.5 : 0.85
-    at(48, 0, h / 2, () => {
-      box(ctx, -0.22, 0, 0.14, h, '#46596e')
-      box(ctx, 0.08, 0, 0.14, h, '#46596e')
-      for (let y = 0.15; y < h; y += 0.32) box(ctx, -0.08, y, 0.16, 0.08, '#aebccc', 0.02)
-    })
-  } else {
-    const len = id === 'longfork' ? 1.4 : 0.8
-    at(62, len / 2, 0.25, () => {
-      box(ctx, 0, 0, 0.13, 0.55, '#2f4256')
-      box(ctx, 0.05, 0, len - 0.05, 0.1, '#c3d0de', 0.03)
-    })
-  }
-  return canvas
 }
 
 export function workshop(app: App, level: Level): () => void {
@@ -146,27 +160,13 @@ export function workshop(app: App, level: Level): () => void {
   const canvas = $<HTMLCanvasElement>('.bench canvas')
   const ctx = canvas.getContext('2d')!
   let view: View = { ox: 0, oy: 0, s: 100 }
-  let drag: { id: PartId; from: Socket | null; x: number; y: number; startX: number; startY: number; ghost: HTMLElement } | null = null
   let frame = 0
 
-  app.root.querySelectorAll<HTMLButtonElement>('.part').forEach((button) => {
-    button.prepend(thumbnail(button.dataset.id as PartId))
-    button.addEventListener('pointerdown', (e) => begin(e, button.dataset.id as PartId, null))
-    // Keyboard users: Enter or Space fits the part into the first suitable spot.
-    button.addEventListener('click', (e) => { if (e.detail === 0) autoFit(button.dataset.id as PartId) })
-  })
+  const say = (text: string): void => { $('.tip').textContent = text }
 
   const openGroup = (index: number) => {
     app.root.querySelectorAll<HTMLElement>('.chip[data-group]').forEach((c) => c.setAttribute('aria-selected', String(c.dataset.group === String(index))))
     app.root.querySelectorAll<HTMLElement>('.part').forEach((p) => { p.hidden = p.dataset.group !== String(index) })
-  }
-  app.root.querySelectorAll<HTMLButtonElement>('.chip[data-group]').forEach((chip) => {
-    chip.onclick = () => openGroup(Number(chip.dataset.group))
-  })
-  openGroup(0)
-
-  function say(text: string): void {
-    $('.tip').textContent = text
   }
 
   function refresh(): void {
@@ -183,7 +183,7 @@ export function workshop(app: App, level: Level): () => void {
     const arm = MAST_FACE + PALLET_WIDTH / 2
     const cargoTurn = cargo * arm
     const ready = Boolean(design.chassis && design.forks && design.mast)
-    const angle = ready ? Math.max(-12, Math.min(12, ((cargoTurn - truckTurn) / cargoTurn) * 34)) : 0
+    const angle = ready ? clamp(((cargoTurn - truckTurn) / cargoTurn) * 34, -12, 12) : 0
     $<SVGGElement>('.beam').style.transform = `rotate(${angle}deg)`
     $('.truck-sum').innerHTML = ready
       ? `${Math.round(truckMass)} kg × ${(truckTurn / truckMass).toFixed(2)} m<br><b>${Math.round(truckTurn)}</b>`
@@ -223,24 +223,26 @@ export function workshop(app: App, level: Level): () => void {
     app.persist()
   }
 
-  function local(x: number, y: number): { x: number; y: number } {
-    const rect = canvas.getBoundingClientRect()
-    return { x: (x - rect.left - view.ox) / view.s, y: (view.oy - (y - rect.top)) / view.s }
-  }
-  const inside = (x: number, y: number): boolean => {
-    const r = canvas.getBoundingClientRect()
-    return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
-  }
-
-  /** The nearest socket that accepts this kind of part, within a forgiving radius. */
-  function target(kind: SlotKind, x: number, y: number): Socket | null {
-    if (!inside(x, y)) return null
-    const p = local(x, y)
+  /** Find the nearest compatible socket within a forgiving drop radius. */
+  function targetSocket(kind: SlotKind, clientX: number, clientY: number): Socket | null {
+    if (!isInsideCanvas(canvas, clientX, clientY)) return null
+    const p = screenToWorld(canvas, view, clientX, clientY)
     const fits = sockets(design).filter((s) => s.kind === kind)
     if (kind === 'chassis') return { kind: 'chassis', index: 0, x: 0, y: 0, w: 0, h: 0 }
-    const near = fits.map((s) => ({ s, d: Math.hypot(Math.max(0, Math.abs(p.x - s.x) - s.w / 2), Math.max(0, Math.abs(p.y - s.y) - s.h / 2)) }))
+    const near = fits
+      .map((s) => ({ s, d: Math.hypot(Math.max(0, Math.abs(p.x - s.x) - s.w / 2), Math.max(0, Math.abs(p.y - s.y) - s.h / 2)) }))
       .sort((a, b) => a.d - b.d)[0]
     return near && near.d < 0.35 ? near.s : null
+  }
+
+  function install(socket: Socket, id: PartId): void {
+    setPart(design, socket, id)
+    // Advance the parts tray to the next missing essential slot.
+    const order: (keyof Design)[] = ['chassis', 'wheels', 'motor', 'deck', 'mast', 'forks']
+    const next = order.findIndex((key) => key === 'deck' ? !design.deck.includes('battery') : !design[key])
+    if (next >= 0 && socket.kind !== 'deck') openGroup(next)
+    app.sound.thud()
+    refresh()
   }
 
   function autoFit(id: PartId): void {
@@ -253,76 +255,73 @@ export function workshop(app: App, level: Level): () => void {
     install(socket, id)
   }
 
-  function install(socket: Socket, id: PartId): void {
-    setPart(design, socket, id)
-    // Move on to the next part that is still needed.
-    const order: (keyof Design)[] = ['chassis', 'wheels', 'motor', 'deck', 'mast', 'forks']
-    const next = order.findIndex((key) => key === 'deck' ? !design.deck.includes('battery') : !design[key])
-    if (next >= 0 && socket.kind !== 'deck') openGroup(next)
-    app.sound.thud()
-    refresh()
-  }
+  const drag = createDragController<{ id: PartId; from: Socket | null; ghost: HTMLElement }>({
+    onFirstMove(session) {
+      session.payload.ghost.hidden = false
+    },
+    onMove(session) {
+      session.payload.ghost.style.transform = `translate(${session.x}px, ${session.y}px)`
+    },
+    onEnd(session, cancelled) {
+      const { id, from, ghost } = session.payload
+      ghost.remove()
+      if (cancelled) return
+      if (!session.moved) {
+        if (!from) autoFit(id)
+        else say(`${PARTS[id].name}: drag it to move it, or drag it off to remove it.`)
+        return
+      }
+      const slot = PARTS[id].slot
+      const socket = slot === 'chassis' || design.chassis ? targetSocket(slot, session.x, session.y) : null
+      if (from) {
+        if (socket) {
+          setPart(design, from, partAt(design, socket))
+          install(socket, id)
+        } else {
+          setPart(design, from, null)
+          app.sound.tick()
+          refresh()
+        }
+      } else if (socket) {
+        install(socket, id)
+      } else if (isInsideCanvas(canvas, session.x, session.y)) {
+        app.sound.buzz()
+        say(design.chassis ? `${PARTS[id].name} doesn't fit there. Look for the glowing spot.` : 'Fit a chassis first.')
+      }
+    },
+  })
 
-  function begin(e: PointerEvent, id: PartId, from: Socket | null): void {
-    if (e.button !== 0 || drag) return
-    e.preventDefault()
+  function startPartDrag(e: PointerEvent, id: PartId, from: Socket | null): void {
     const ghost = document.createElement('div')
     ghost.className = 'drag-ghost'
     ghost.append(thumbnail(id))
     ghost.hidden = true
     document.body.append(ghost)
-    drag = { id, from, x: e.clientX, y: e.clientY, startX: e.clientX, startY: e.clientY, ghost }
+    drag.begin(e, { id, from, ghost })
+    if (!drag.current) ghost.remove()
   }
 
-  const move = (e: PointerEvent) => {
-    if (!drag) return
-    drag.x = e.clientX
-    drag.y = e.clientY
-    if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > 6) drag.ghost.hidden = false
-    drag.ghost.style.transform = `translate(${e.clientX}px, ${e.clientY}px)`
-  }
+  app.root.querySelectorAll<HTMLButtonElement>('.part').forEach((button) => {
+    const id = button.dataset.id as PartId
+    button.prepend(thumbnail(id))
+    button.addEventListener('pointerdown', (e) => startPartDrag(e, id, null))
+    // Keyboard users: Enter or Space fits the part into the first suitable spot.
+    button.addEventListener('click', (e) => { if (e.detail === 0) autoFit(id) })
+  })
 
-  const end = (e: PointerEvent) => {
-    if (!drag) return
-    const { id, from, ghost } = drag
-    const moved = !ghost.hidden
-    ghost.remove()
-    drag = null
-    if (e.type === 'pointercancel') return
-    if (!moved) {
-      if (!from) autoFit(id)
-      else say(`${PARTS[id].name}: drag it to move it, or drag it off to remove it.`)
-      return
-    }
-    const slot = PARTS[id].slot
-    const socket = slot === 'chassis' || design.chassis ? target(slot, e.clientX, e.clientY) : null
-    if (from) {
-      if (socket) {
-        setPart(design, from, partAt(design, socket))
-        install(socket, id)
-      } else {
-        setPart(design, from, null)
-        app.sound.tick()
-        refresh()
-      }
-    } else if (socket) install(socket, id)
-    else if (inside(e.clientX, e.clientY)) {
-      app.sound.buzz()
-      say(design.chassis ? `${PARTS[id].name} doesn't fit there. Look for the glowing spot.` : 'Fit a chassis first.')
-    }
-  }
+  app.root.querySelectorAll<HTMLButtonElement>('.chip[data-group]').forEach((chip) => {
+    chip.onclick = () => openGroup(Number(chip.dataset.group))
+  })
+  openGroup(0)
 
   canvas.addEventListener('pointerdown', (e) => {
-    const p = local(e.clientX, e.clientY)
-    // Smallest sockets win so that parts drawn on top of the chassis can be grabbed.
+    const p = screenToWorld(canvas, view, e.clientX, e.clientY)
+    // Smallest sockets win so parts drawn on top of the chassis can be grabbed.
     const hit = sockets(design)
       .filter((s) => s.kind !== 'chassis' && partAt(design, s) && Math.abs(p.x - s.x) <= s.w / 2 && Math.abs(p.y - s.y) <= s.h / 2)
       .sort((a, b) => a.w * a.h - b.w * b.h)[0]
-    if (hit) begin(e, partAt(design, hit)!, hit)
+    if (hit) startPartDrag(e, partAt(design, hit)!, hit)
   })
-  addEventListener('pointermove', move)
-  addEventListener('pointerup', end)
-  addEventListener('pointercancel', end)
 
   function render(now: number): void {
     const rect = fitCanvas(canvas)
@@ -331,7 +330,7 @@ export function workshop(app: App, level: Level): () => void {
     const s = Math.min(rect.width / 5.6, rect.height / (Math.max(2.1, reach + 0.75) + 0.75))
     view = { s, ox: rect.width / 2 + 0.45 * s, oy: rect.height - Math.max(46, s * 0.45) }
 
-    // blueprint floor
+    // Blueprint grid floor
     ctx.strokeStyle = '#ffffff14'
     ctx.lineWidth = 1
     for (let x = view.ox % (s / 2); x < rect.width; x += s / 2) ctx.strokeRect(x, -1, 0, rect.height + 2)
@@ -342,18 +341,12 @@ export function workshop(app: App, level: Level): () => void {
     inWorld(ctx, view, 0, 0, () => {
       truck(ctx, design, 0.2, now / 1000)
       if (design.chassis) {
-        // pivot marker under the front axle
-        ctx.beginPath()
-        ctx.moveTo(0, -0.02)
-        ctx.lineTo(-0.13, -0.24)
-        ctx.lineTo(0.13, -0.24)
-        ctx.fillStyle = '#ff8a3d'
-        ctx.fill()
+        triangle(ctx, 0, -0.02, -0.13, -0.24, 0.13, -0.24, '#ff8a3d')
         label(ctx, 'PIVOT', 0, -0.34, 0.1, '#ffb37d')
       }
       const pulse = 0.55 + Math.sin(now / 220) * 0.25
       for (const socket of sockets(design)) {
-        const wanted = drag && !drag.ghost.hidden && PARTS[drag.id].slot === socket.kind
+        const wanted = drag.current && drag.current.moved && PARTS[drag.current.payload.id].slot === socket.kind
         const empty = !partAt(design, socket)
         if (!wanted && !empty) continue
         ctx.beginPath()
@@ -365,7 +358,7 @@ export function workshop(app: App, level: Level): () => void {
         ctx.strokeStyle = wanted ? '#61f0aa' : '#ffffffaa'
         ctx.stroke()
         ctx.setLineDash([])
-        if (empty && socket.index === 0 || empty && socket.kind === 'deck') {
+        if ((empty && socket.index === 0) || (empty && socket.kind === 'deck')) {
           const name = { chassis: 'DROP CHASSIS HERE', wheels: 'TYRES', motor: 'MOTOR', mast: '', forks: 'FORKS', deck: '+', slider: 'SLIDER' }[socket.kind]
           label(ctx, name, socket.x, socket.y, socket.kind === 'deck' ? 0.2 : socket.kind === 'chassis' ? 0.16 : 0.1, '#ffffffdd')
           if (socket.kind === 'mast') label(ctx, 'MAST', socket.x, socket.y, 0.09, '#ffffffdd')
@@ -392,9 +385,7 @@ export function workshop(app: App, level: Level): () => void {
 
   return () => {
     cancelAnimationFrame(frame)
-    drag?.ghost.remove()
-    removeEventListener('pointermove', move)
-    removeEventListener('pointerup', end)
-    removeEventListener('pointercancel', end)
+    drag.current?.payload.ghost.remove()
+    drag.destroy()
   }
 }
