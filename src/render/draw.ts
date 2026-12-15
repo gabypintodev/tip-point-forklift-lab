@@ -130,9 +130,9 @@ function driver(ctx: Ctx): void {
   box(ctx, x - 0.06, 1.2, 0.3, 0.1, skin, 0.025) // arm reaching the wheel
   box(ctx, x - 0.06, 1.3, 0.12, 0.1, '#0d69ac', 0.02, null) // sleeve
   box(ctx, x - 0.17, 1.42, 0.32, 0.3, skin, 0.11) // squircle head
-  disc(ctx, x + 0.08, 1.58, 0.022, INK, null) // eye
+  disc(ctx, x + 0.06, 1.62, 0.026, INK, null) // single eye: side view, looking forward
   ctx.beginPath()
-  ctx.arc(x + 0.05, 1.53, 0.05, 0.3, Math.PI - 0.3) // smile
+  ctx.arc(x + 0.04, 1.545, 0.05, Math.PI + 0.35, Math.PI * 2 - 0.35) // smile, below the eye
   ctx.lineWidth = 0.018
   ctx.strokeStyle = INK
   ctx.stroke()
