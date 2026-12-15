@@ -119,19 +119,25 @@ export function wheel(ctx: Ctx, x: number, y: number, spin: number, grippy: bool
 }
 
 function driver(ctx: Ctx): void {
+  // Roblox-style avatar, side view: blocky limbs, squircle cylinder head.
   const x = DRIVER_X
-  box(ctx, x - 0.17, 1.02, 0.3, 0.34, '#2e86ab', 0.1) // torso
-  box(ctx, x - 0.02, 1.16, 0.28, 0.09, '#2e86ab', 0.04) // arm
-  disc(ctx, x, 1.5, 0.15, '#d99a6c')
-  disc(ctx, x + 0.075, 1.52, 0.022, INK, null)
+  const skin = '#f5cd30'
+  box(ctx, x - 0.02, 0.83, 0.13, 0.26, '#4b974b', 0.02) // near-side shin
+  box(ctx, x + 0.11, 0.83, 0.22, 0.07, '#2b2f3a', 0.02) // shoe
+  box(ctx, x - 0.17, 0.97, 0.42, 0.13, '#4b974b', 0.025) // thigh
+  box(ctx, x - 0.15, 1.08, 0.28, 0.34, '#0d69ac', 0.03) // torso
+  box(ctx, x - 0.15, 1.08, 0.28, 0.05, '#0a4f82', 0.01, null) // hem
+  box(ctx, x - 0.06, 1.2, 0.3, 0.1, skin, 0.025) // arm reaching the wheel
+  box(ctx, x - 0.06, 1.3, 0.12, 0.1, '#0d69ac', 0.02, null) // sleeve
+  box(ctx, x - 0.17, 1.42, 0.32, 0.3, skin, 0.11) // squircle head
+  disc(ctx, x + 0.08, 1.58, 0.022, INK, null) // eye
   ctx.beginPath()
-  ctx.arc(x, 1.56, 0.16, 0, Math.PI)
-  ctx.fillStyle = '#ff5a4f'
-  ctx.fill()
-  ctx.lineWidth = 0.03
+  ctx.arc(x + 0.05, 1.53, 0.05, 0.3, Math.PI - 0.3) // smile
+  ctx.lineWidth = 0.018
   ctx.strokeStyle = INK
   ctx.stroke()
-  box(ctx, x - 0.17, 1.54, 0.4, 0.05, '#ff5a4f', 0.02)
+  box(ctx, x - 0.2, 1.68, 0.38, 0.07, '#ff5a4f', 0.03) // hard hat
+  box(ctx, x - 0.12, 1.72, 0.24, 0.05, '#ff5a4f', 0.03)
 }
 
 export function deckPart(ctx: Ctx, id: 'battery' | 'weight', x: number): void {

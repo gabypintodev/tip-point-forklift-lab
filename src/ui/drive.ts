@@ -102,9 +102,12 @@ export function drive(app: App, level: Level, design: Design, packed: Placed[]):
   function handle(event: SimEvent): void {
     const message = MESSAGES[event]
     if (message) snackbar(message)
-    if (event === 'wheelie' || event === 'spin') app.sound.buzz()
-    if (event === 'spill') app.sound.thud()
-    if (event === 'tip') app.sound.crash()
+    const at0 = sim.chassis.getPosition()
+    const ground = groundAt(level, at0.x)
+    if (event === 'wheelie') { app.sound.buzz(); particles.spawnWarning(at0.x, at0.y + 0.9) }
+    if (event === 'spin') { app.sound.screech(); particles.spawnWarning(at0.x, ground + 0.1) }
+    if (event === 'spill') { app.sound.spill(); particles.spawnSpill(at0.x + 0.9, ground + 0.1) }
+    if (event === 'tip') { app.sound.crash(); particles.spawnCrash(at0.x, ground + 0.2) }
     if ((event === 'tip' || event === 'spill') && !ended) ended = performance.now()
     if (event === 'success') {
       app.sound.success()
@@ -232,6 +235,17 @@ export function drive(app: App, level: Level, design: Design, packed: Placed[]):
 
     particles.update(elapsed)
     const truckX = sim.chassis.getPosition().x
+    const vx = sim.chassis.getLinearVelocity().x
+    const throttle = !shown && !sim.tipped && (held.has('left') || held.has('right'))
+    if (!shown && !sim.tipped && !ended) app.sound.engine(vx, throttle ? 1 : 0, design.motor === 'turbo')
+    else app.sound.stopEngine()
+    if (design.motor && !sim.tipped && Math.random() < (throttle ? 0.5 : 0.1)) {
+      particles.spawnExhaust(truckX - 1.1, groundAt(level, truckX) + 0.3, design.motor === 'turbo')
+    }
+    if (lifted && Math.random() < 0.5) particles.spawnHydraulic(truckX + 0.5, sim.chassis.getPosition().y + 0.9)
+    if (Math.abs(vx) > 0.8 && !sim.spinning && Math.random() < 0.3) {
+      particles.spawnRollDust(truckX - Math.sign(vx) * 0.3, groundAt(level, truckX) + 0.05, Math.sign(vx))
+    }
     if (sim.spinning && Math.random() < 0.6) {
       particles.spawnWheelDust(truckX, groundAt(level, truckX) + 0.05)
     }
@@ -257,6 +271,7 @@ export function drive(app: App, level: Level, design: Design, packed: Placed[]):
   return () => {
     cancelAnimationFrame(frame)
     app.sound.stopHydraulic()
+    app.sound.stopEngine()
     removeEventListener('keydown', keydown)
     removeEventListener('keyup', keyup)
     removeEventListener('blur', blur)
